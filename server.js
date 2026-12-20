@@ -58,7 +58,7 @@ function save() {
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
 const userById = (id) => db.users.find((u) => u.id === id);
-const publicUser = (u) => u && { id: u.id, name: u.name, role: u.role };
+const publicUser = (u) => u && { id: u.id, name: u.name, role: u.role, guest: Boolean(u.guest) };
 
 /* =====================================================================
    Tài khoản (tên + mã PIN)
@@ -96,6 +96,7 @@ const classesOf = (user) =>
 
 function canView(set, user) {
   if (!set) return false;
+  if (user?.guest) return true;
   if (set.ownerId === user.id) return true;
   return classesOf(user).some((c) => c.setIds.includes(set.id));
 }
@@ -181,6 +182,14 @@ app.get('/healthz', (req, res) => res.json({ ok: true, service: 'quizzy' }));
 // ---------- tài khoản ----------
 app.get('/api/users', (req, res) => {
   res.json(db.users.map(publicUser));
+});
+
+// Chế độ học khách: mở app là học ngay, không cần tạo tài khoản hoặc mã PIN.
+app.post('/api/auth/guest', (req, res) => {
+  const user = { id: uid(), name: `Học khách ${crypto.randomBytes(3).toString('hex').toUpperCase()}`, role: 'guest', guest: true, createdAt: now() };
+  db.users.push(user);
+  save();
+  res.status(201).json({ token: newSession(user), user: publicUser(user) });
 });
 
 app.post('/api/auth/register', (req, res) => {
