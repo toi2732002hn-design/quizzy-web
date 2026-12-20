@@ -681,7 +681,7 @@ function onLeave(fn) {
   };
 }
 const routes = [
-  [/^#\/login$/, () => viewLogin()],
+  [/^#\/login$/, () => { location.hash = '#/'; }],
   [/^#\/classes$/, () => viewClasses()],
   [/^#\/class\/([\w-]+)$/, (id) => viewClassReport(id)],
   [/^#\/ipa$/, () => viewIpa()],
@@ -702,8 +702,8 @@ async function route() {
   if (currentAudio) currentAudio.pause();
   for (const close of [...openModals]) close();
   const hash = location.hash || '#/';
-  if (!me && hash !== '#/login') {
-    location.hash = '#/login';
+  if (!me) {
+    app.innerHTML = '<div class="page"><div class="empty"><h2>Đang mở Quizzy...</h2></div></div>';
     return;
   }
   document.body.classList.toggle('logged-out', !me);
@@ -3182,13 +3182,17 @@ const MODES = { flashcards: viewFlashcards, learn: viewLearn, test: viewTest, ma
 /* =====================================================================
    Đăng nhập / tài khoản
    ===================================================================== */
-const ROLE_LABEL = { teacher: 'Giáo viên', student: 'Học sinh' };
+const ROLE_LABEL = { teacher: 'Giáo viên', student: 'Học sinh', guest: 'Học khách' };
 
 function renderUserChip() {
   const box = $('#userChip');
   if (!box) return;
   if (!me) {
     box.innerHTML = '';
+    return;
+  }
+  if (me.guest || me.role === 'guest') {
+    box.innerHTML = `<span class="user-chip" title="Chế độ học khách">${avatar(me.name, 30)}<span class="hide-sm"><b>Học khách</b><small>Không cần mã PIN</small></span></span>`;
     return;
   }
   box.innerHTML = `<button class="user-chip" id="userBtn" title="Tài khoản">${avatar(me.name, 30)}<span class="hide-sm"><b>${esc(me.name)}</b><small>${ROLE_LABEL[me.role]}</small></span></button>`;
@@ -3858,8 +3862,18 @@ async function init() {
       me = null;
     }
   }
+  if (!me) {
+    try {
+      const guest = await api('/auth/guest', { method: 'POST' });
+      LS.set('token', guest.token);
+      me = guest.user;
+    } catch (err) {
+      console.error('Không thể mở chế độ học khách', err);
+    }
+  }
   renderUserChip();
   startLive();
+  if (location.hash === '#/login') location.hash = '#/';
   route();
 }
 init();
