@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: quizzy-web
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk:
+      name: quizzy-data
+      mountPath: /var/lib/quizzy
+      sizeGB: 1
