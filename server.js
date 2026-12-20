@@ -36,6 +36,7 @@ function loadDb() {
   db.sets ||= [];
   db.docs ||= [];
   db.progress ||= {};
+  db.syncProfiles ||= [];
   // Chuyển dữ liệu từ phiên bản cũ (chưa có tài khoản)
   if (!db.sets.length && fs.existsSync(LEGACY_SETS_FILE)) {
     try {
@@ -431,6 +432,181 @@ app.get('/api/review', requireUser, (req, res) => {
       .filter((r) => r.ids.length)
       .sort((a, b) => b.oldest - a.oldest)
   );
+});
+
+// ---------- đồng bộ đa thiết bị và thông báo học tập ----------
+const SYNC_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const normalizeSyncCode = (value) => String(value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const syncCodeHash = (value) => crypto.createHash('sha256').update(normalizeSyncCode(value)).digest('hex');
+function newSyncCode() {
+  let raw;
+  do raw = Array.from({ length: 16 }, () => SYNC_CHARS[crypto.randomInt(SYNC_CHARS.length)]).join('');
+  while (db.syncProfiles.some((p) => p.codeHash === syncCodeHash(raw)));
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12)}`;
+}
+const syncProfileOf = (userId) => db.syncProfiles.find((p) => p.userId === userId);
+
+function laterDate(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  return new Date(a) >= new Date(b) ? a : b;
+}
+
+function mergeProgressState(current, incoming, set) {
+  const a = current || getProgress('', set.id);
+  const b = incoming && typeof incoming === 'object' ? incoming : {};
+  const termIds = new Set(set.terms.map((t) => t.id));
+  const learn = { ...(a.learn || {}) };
+  for (const [id, level] of Object.entries(b.learn || {}))
+    if (termIds.has(id) && [0, 1, 2].includes(level)) learn[id] = Math.max(learn[id] || 0, level);
+  const tests = [...(a.tests || []), ...(Array.isArray(b.tests) ? b.tests : [])]
+    .filter((x) => Number.isFinite(x?.score) && Number.isFinite(x?.total))
+    .sort((x, y) => String(x.at || '').localeCompare(String(y.at || '')))
+    .slice(-20);
+  const seen = { ...(a.seen || {}) };
+  for (const [id, at] of Object.entries(b.seen || {})) if (termIds.has(id)) seen[id] = laterDate(seen[id], at);
+  const best = [a.matchBest, b.matchBest].filter((x) => Number.isFinite(x) && x > 0);
+  const spell = laterDate(a.spell?.at, b.spell?.at) === b.spell?.at && b.spell ? b.spell : a.spell || b.spell || null;
+  return {
+    learn,
+    starred: [...new Set([...(a.starred || []), ...(Array.isArray(b.starred) ? b.starred : [])])].filter((id) => termIds.has(id)),
+    tests,
+    matchBest: best.length ? Math.min(...best) : null,
+    spell,
+    lastStudied: laterDate(a.lastStudied, b.lastStudied),
+    seen,
+    plan: b.plan || a.plan || null,
+  };
+}
+
+function mergeUserData(fromId, toId) {
+  if (!fromId || !toId || fromId === toId) return;
+  for (const set of db.sets) if (set.ownerId === fromId) set.ownerId = toId;
+  for (const c of db.classes) {
+    if (c.teacherId === fromId) c.teacherId = toId;
+    c.studentIds = c.studentIds.map((id) => (id === fromId ? toId : id));
+  }
+  for (const [key, value] of Object.entries(db.progress)) {
+    if (!key.startsWith(fromId + ':')) continue;
+    const setId = key.slice(fromId.length + 1);
+    const set = db.sets.find((s) => s.id === setId);
+    if (set) db.progress[`${toId}:${setId}`] = mergeProgressState(db.progress[`${toId}:${setId}`], value, set);
+    delete db.progress[key];
+  }
+  for (const session of Object.values(db.sessions)) if (session.userId === fromId) session.userId = toId;
+  db.syncProfiles = db.syncProfiles.filter((p) => p.userId !== fromId);
+}
+
+function notificationList(user) {
+  const result = [];
+  const visible = db.sets.filter((s) => canView(s, user));
+  for (const set of visible) {
+    const p = getProgress(user.id, set.id);
+    const due = dueTerms(user.id, set);
+    if (due.ids.length)
+      result.push({
+        id: `review:${set.id}`,
+        kind: 'review',
+        title: 'Đến giờ ôn tập',
+        body: `${due.ids.length} từ trong “${set.title}” cần được ôn lại${due.oldest ? ` · lâu nhất ${due.oldest} ngày` : ''}.`,
+        href: `#/set/${set.id}/learn?pool=review`,
+        at: p.lastStudied || set.updatedAt || set.createdAt,
+      });
+    if (p.plan) {
+      const start = new Date(`${p.plan.start}T00:00:00`);
+      const day = Math.floor((Date.now() - start.getTime()) / 86400000) + 1;
+      if (day >= 1 && day <= p.plan.days) {
+        const count = Math.max(1, Math.ceil(set.terms.length / p.plan.days));
+        result.push({
+          id: `plan:${set.id}:${p.plan.start}`,
+          kind: 'lesson',
+          title: 'Bài học hôm nay',
+          body: `Ngày ${day}/${p.plan.days}: dành khoảng ${count} từ trong “${set.title}” cho lộ trình của bạn.`,
+          href: `#/set/${set.id}/learn`,
+          at: p.lastStudied || set.updatedAt || set.createdAt,
+        });
+      }
+    }
+    if (set.ownerId !== user.id && classesOf(user).some((c) => c.setIds.includes(set.id)))
+      result.push({ id: `assigned:${set.id}`, kind: 'assignment', title: 'Bài học được giao', body: `Bạn có thể học “${set.title}”.`, href: `#/set/${set.id}`, at: set.updatedAt || set.createdAt });
+  }
+  if (!result.length && visible.length)
+    result.push({ id: 'start', kind: 'lesson', title: 'Sẵn sàng học chưa?', body: 'Chọn một học phần để bắt đầu học, làm bài kiểm tra hoặc ghép thẻ.', href: `#/set/${visible[0].id}`, at: now() });
+  return result.sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 30);
+}
+
+app.get('/api/notifications', requireUser, (req, res) => res.json({ items: notificationList(req.user) }));
+
+app.get('/api/sync/status', requireUser, (req, res) => {
+  const profile = syncProfileOf(req.user.id);
+  const linkedDevices = Object.values(db.sessions).filter((s) => s.userId === req.user.id).length;
+  res.json({
+    connected: Boolean(profile),
+    codeHint: profile?.codeHint || null,
+    linkedDevices,
+  });
+});
+
+app.post('/api/sync/create', requireUser, (req, res) => {
+  const code = newSyncCode();
+  db.syncProfiles = db.syncProfiles.filter((p) => p.userId !== req.user.id);
+  db.syncProfiles.push({ userId: req.user.id, codeHash: syncCodeHash(code), codeHint: `${code.slice(0, 4)}-••••-••••-••••`, createdAt: now() });
+  save();
+  res.status(201).json({ code, codeHint: `${code.slice(0, 4)}-••••-••••-••••` });
+});
+
+app.post('/api/sync/join', requireUser, (req, res) => {
+  const code = normalizeSyncCode(req.body?.code);
+  if (code.length < 12) return res.status(400).json({ error: 'Mã đồng bộ chưa đủ ký tự' });
+  const profile = db.syncProfiles.find((p) => p.codeHash === syncCodeHash(code));
+  const target = profile && userById(profile.userId);
+  if (!target) return res.status(404).json({ error: 'Không tìm thấy mã đồng bộ này' });
+  const oldId = req.user.id;
+  mergeUserData(oldId, target.id);
+  for (const session of Object.values(db.sessions)) if (session.userId === oldId) session.userId = target.id;
+  save();
+  res.json({ token: req.token, user: publicUser(target), linkedDevices: Object.values(db.sessions).filter((s) => s.userId === target.id).length });
+});
+
+app.get('/api/sync/export', requireUser, (req, res) => {
+  const sets = db.sets.filter((s) => canView(s, req.user));
+  const progress = Object.fromEntries(sets.map((s) => [s.id, db.progress[progressKey(req.user.id, s.id)] || getProgress(req.user.id, s.id)]));
+  const payload = { type: 'quizzy-sync', version: 1, exportedAt: now(), profile: { name: req.user.name }, sets, progress };
+  res.set('Content-Type', 'application/json; charset=utf-8').set('Content-Disposition', `attachment; filename="quizzy-sync-${new Date().toISOString().slice(0, 10)}.json"`).send(JSON.stringify(payload, null, 2));
+});
+
+app.post('/api/sync/import', requireUser, (req, res) => {
+  const payload = req.body;
+  if (!payload || payload.type !== 'quizzy-sync' || !Array.isArray(payload.sets)) return res.status(400).json({ error: 'File đồng bộ không hợp lệ' });
+  let added = 0;
+  let updated = 0;
+  for (const raw of payload.sets.slice(0, 500)) {
+    const terms = sanitizeTerms(raw.terms);
+    if (!terms.length) continue;
+    const id = typeof raw.id === 'string' && /^[\w-]{8,100}$/.test(raw.id) ? raw.id : uid();
+    const incoming = { id, ownerId: req.user.id, title: String(raw.title || 'Học phần nhập').trim().slice(0, 200), description: String(raw.description || '').slice(0, 2000), terms, createdAt: raw.createdAt || now(), updatedAt: raw.updatedAt || now() };
+    const existing = db.sets.find((s) => s.id === id);
+    if (!existing) {
+      db.sets.push(incoming);
+      added++;
+    } else if (existing.ownerId === req.user.id && String(incoming.updatedAt) >= String(existing.updatedAt || '')) {
+      existing.title = incoming.title;
+      existing.description = incoming.description;
+      existing.terms = terms;
+      existing.updatedAt = incoming.updatedAt;
+      updated++;
+    }
+  }
+  let progressCount = 0;
+  if (payload.progress && typeof payload.progress === 'object')
+    for (const [setId, incoming] of Object.entries(payload.progress)) {
+      const set = db.sets.find((s) => s.id === setId);
+      if (!set) continue;
+      db.progress[progressKey(req.user.id, setId)] = mergeProgressState(getProgress(req.user.id, setId), incoming, set);
+      progressCount++;
+    }
+  save();
+  res.json({ added, updated, progress: progressCount });
 });
 
 // ---------- lớp học ----------
