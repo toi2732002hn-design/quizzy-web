@@ -57,6 +57,7 @@ function toast(msg, isErr = false) {
 }
 
 let me = null;
+let notificationItems = [];
 const authHeaders = () => {
   const tk = LS.get('token', null);
   return tk ? { Authorization: 'Bearer ' + tk } : {};
@@ -125,6 +126,43 @@ async function downloadFile(path, fallbackName) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
   return name;
+}
+
+function notificationIcon(kind) {
+  return kind === 'review' ? '🔁' : kind === 'assignment' ? '📌' : '📚';
+}
+
+function notificationRows(items, compact = false) {
+  if (!items.length) return `<div class="empty notification-empty"><div class="big">🔔</div><h3>Chưa có thông báo mới</h3><p class="muted">Quizzy sẽ nhắc khi đến giờ ôn tập hoặc có bài học cần hoàn thành.</p></div>`;
+  return `<div class="notification-list">${items
+    .slice(0, compact ? 3 : 30)
+    .map(
+      (item) => `<a class="notification-row" href="${esc(item.href || '#/')}" data-notification-id="${esc(item.id)}">
+        <span class="notification-icon">${notificationIcon(item.kind)}</span><span class="notification-copy"><b>${esc(item.title)}</b><span>${esc(item.body)}</span></span><span class="notification-arrow">›</span>
+      </a>`
+    )
+    .join('')}</div>`;
+}
+
+function renderNotificationBadge(items = notificationItems) {
+  const badge = $('#notifBadge');
+  if (!badge) return;
+  const count = items.length;
+  badge.textContent = count > 9 ? '9+' : count ? String(count) : '';
+  badge.classList.toggle('hidden', !count);
+  $('#notifBtn')?.setAttribute('aria-label', count ? `Thông báo (${count})` : 'Thông báo');
+}
+
+async function refreshNotifications() {
+  if (!me) return [];
+  try {
+    const data = await api('/notifications');
+    notificationItems = data.items || [];
+    renderNotificationBadge();
+    return notificationItems;
+  } catch {
+    return notificationItems;
+  }
 }
 
 /** Nhập học phần từ file Excel (.xlsx) hoặc CSV */
@@ -685,6 +723,8 @@ const routes = [
   [/^#\/classes$/, () => viewClasses()],
   [/^#\/class\/([\w-]+)$/, (id) => viewClassReport(id)],
   [/^#\/ipa$/, () => viewIpa()],
+  [/^#\/notifications$/, () => viewNotifications()],
+  [/^#\/sync$/, () => viewSync()],
   [/^#?\/?$/, () => viewHome()],
   [/^#\/library$/, () => viewLibrary()],
   [/^#\/create(\?.*)?$/, () => viewEditor(null)],
@@ -937,8 +977,96 @@ function dashboardHTML(sets, progs, classes) {
   </section>`;
 }
 
+async function viewNotifications() {
+  const items = await refreshNotifications();
+  app.innerHTML = `<div class="page page-narrow">
+    <div class="row between wrap"><div><h1>🔔 Thông báo học tập</h1><p class="muted">Nhắc ôn tập, bài học theo lộ trình và học phần được giao.</p></div><a class="btn" href="#/">Về trang chủ</a></div>
+    <div class="card notification-card">${notificationRows(items)}</div>
+  </div>`;
+}
+
+async function viewSync() {
+  const status = await api('/sync/status');
+  const savedCode = LS.get('syncCode', '');
+  const shownCode = savedCode || status.codeHint || 'Chưa tạo mã';
+  app.innerHTML = `<div class="page page-narrow">
+    <div class="row between wrap"><div><h1>☁️ Đồng bộ dữ liệu</h1><p class="muted">Dùng một mã đồng bộ cho điện thoại, máy tính và các lần cài đặt sau.</p></div><a class="btn" href="#/">Về trang chủ</a></div>
+    <div class="card sync-card">
+      <h2>Thiết bị đang liên kết</h2>
+      <p class="muted">Sau khi liên kết, học phần và tiến độ học sẽ dùng chung trên các thiết bị mở cùng đường link Quizzy.</p>
+      <div class="sync-code-box"><span class="small muted">Mã đồng bộ của bạn</span><strong id="syncCodeValue">${esc(shownCode)}</strong></div>
+      <div class="row wrap">
+        <button class="btn btn-primary" id="createSyncBtn">${status.connected ? 'Tạo mã mới' : 'Tạo mã đồng bộ'}</button>
+        <button class="btn" id="copySyncBtn" ${savedCode ? '' : 'disabled'}>Sao chép mã</button>
+      </div>
+      <p class="small muted">${status.connected ? `Đang liên kết khoảng ${status.linkedDevices} thiết bị. Tạo mã mới sẽ vô hiệu hóa mã cũ.` : 'Chưa có thiết bị nào được liên kết.'}</p>
+    </div>
+    <div class="card sync-card">
+      <h2>Liên kết thiết bị mới</h2>
+      <p class="muted">Mở trang Quizzy trên điện thoại/máy mới, vào mục này rồi nhập mã đã tạo ở thiết bị chính.</p>
+      <div class="write-row"><input id="syncJoinCode" class="inp" placeholder="Ví dụ: ABCD-EFGH-JKLM-NPQR" autocomplete="off" inputmode="text"><button class="btn btn-primary" id="joinSyncBtn">Liên kết</button></div>
+      <p class="small muted">Mã đồng bộ không phải mã PIN đăng nhập. Không chia sẻ mã này công khai.</p>
+    </div>
+    <div class="card sync-card">
+      <h2>Tải dữ liệu lên / xuống</h2>
+      <p class="muted">Dùng file dự phòng khi chuyển dữ liệu giữa bản cài đặt local và bản web, hoặc khi không thể liên kết trực tiếp.</p>
+      <div class="row wrap"><button class="btn" id="downloadSyncBtn">⬇ Tải dữ liệu xuống</button><label class="btn">⬆ Tải dữ liệu lên<input id="syncFileInput" type="file" accept=".json" hidden></label></div>
+      <p class="small muted">File gồm học phần và tiến độ. Khi tải lên, dữ liệu mới sẽ được gộp với dữ liệu hiện có.</p>
+    </div>
+  </div>`;
+  $('#createSyncBtn').onclick = async () => {
+    try {
+      const result = await api('/sync/create', { method: 'POST', body: {} });
+      LS.set('syncCode', result.code);
+      toast('Đã tạo mã đồng bộ mới');
+      viewSync();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  $('#copySyncBtn').onclick = async () => {
+    const code = LS.get('syncCode', '');
+    if (!code) return toast('Hãy tạo mã đồng bộ trước', true);
+    try {
+      await navigator.clipboard.writeText(code);
+      toast('Đã sao chép mã đồng bộ');
+    } catch {
+      toast('Không thể sao chép tự động, hãy chọn và copy mã trên màn hình', true);
+    }
+  };
+  $('#joinSyncBtn').onclick = async () => {
+    const code = $('#syncJoinCode').value.trim();
+    if (!code) return toast('Hãy nhập mã đồng bộ', true);
+    try {
+      const result = await api('/sync/join', { method: 'POST', body: { code } });
+      finishLogin(result);
+      toast('Đã liên kết dữ liệu với thiết bị chính');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  $('#downloadSyncBtn').onclick = () => downloadFile('/sync/export', 'quizzy-sync.json').catch((err) => toast(err.message, true));
+  $('#syncFileInput').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const payload = JSON.parse(await file.text());
+      const result = await api('/sync/import', { method: 'POST', body: payload });
+      toast(`Đã gộp ${result.added} học phần và ${result.progress} tiến độ`);
+      location.hash = '#/';
+    } catch (err) {
+      toast(err.message || 'File đồng bộ không hợp lệ', true);
+    } finally {
+      e.target.value = '';
+    }
+  };
+}
+
 async function viewHome() {
-  const [sets, classes, reviews] = await Promise.all([api('/sets'), api('/classes'), api('/review').catch(() => [])]);
+  const [sets, classes, reviews, notificationData] = await Promise.all([api('/sets'), api('/classes'), api('/review').catch(() => []), api('/notifications').catch(() => ({ items: [] }))]);
+  const notifications = notificationData.items || [];
+  notificationItems = notifications;
+  renderNotificationBadge();
   const progs = await Promise.all(sets.map((x) => api('/progress/' + x.id).catch(() => null)));
   const dash = dashboardHTML(sets, progs, classes);
   const mine = sets.filter((s) => s.isOwner);
@@ -958,6 +1086,7 @@ async function viewHome() {
       ${isTeacher ? `<a class="btn btn-lg" href="#/classes" style="background:rgba(255,255,255,.18);color:#fff">${I.users} Lớp học</a>` : ''}</div>
     </div>
     ${dash}
+    <section class="notification-home"><div class="row between"><h2>🔔 Thông báo học tập</h2><a class="small" href="#/notifications">Xem tất cả</a></div>${notificationRows(notifications, true)}</section>
     ${
       !isTeacher && !classes.length
         ? `<div class="notice">👩‍🏫 Giáo viên gửi file Excel cho bạn? Bấm <b>Nhập file Excel</b> (hoặc kéo thả file vào đây) là có ngay học phần. Học xong, mở học phần → <b>Xuất Excel → Kết quả học của tôi</b> để gửi lại giáo viên.</div>`
@@ -3843,11 +3972,12 @@ function handleLive(ev) {
     else if (ev.action === 'delete') toast(`${who} đã xóa một lớp học`);
   }
   // Tiến độ học sinh: chỉ cần vẽ lại, không báo
+  refreshNotifications();
   refreshSoon();
 }
 // Khi người dùng gõ xong / đóng hộp thoại thì làm mới phần còn dang dở
 document.addEventListener('focusout', () => pendingRefresh && refreshSoon());
-document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && me && refreshSoon());
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && me && (refreshNotifications(), refreshSoon()));
 
 /* =====================================================================
    Khởi động
@@ -3873,6 +4003,7 @@ async function init() {
   }
   renderUserChip();
   startLive();
+  refreshNotifications();
   if (location.hash === '#/login') location.hash = '#/';
   route();
 }
