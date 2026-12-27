@@ -362,6 +362,34 @@ const ipaOf = (t, acc = accent) => (acc === 'us' ? t.ipaUs || t.ipaUk : t.ipaUk 
 const ipaLink = (ipa, word, cls = '') =>
   ipa ? `<span class="ipa ipa-link ${cls}" data-ipa="${esc(ipa)}" data-word="${esc(word || '')}" title="Bấm để xem cách đọc từng âm">${esc(ipa)}</span>` : '';
 const imgTag = (t, cls = 'card-img') => (t.image ? `<img class="${cls}" src="${esc(t.image)}" alt="" loading="lazy" />` : '');
+const cleanImgWord = (word) => String(word ?? '').replace(/[\t\r\n"]+/g, ' ').trim().slice(0, 200);
+function imageLock(word) {
+  return [...String(word ?? '')].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7) % 1000;
+}
+function placeholderImage(word) {
+  const label = encodeURIComponent(cleanImgWord(word) || 'word');
+  return `data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='400' viewBox='0 0 640 400'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1' y1='0' y2='1'%3E%3Cstop stop-color='%23eef1ff'/%3E%3Cstop offset='1' stop-color='%23f6f7fb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='640' height='400' fill='url(%23g)'/%3E%3Ctext x='320' y='205' text-anchor='middle' font-family='Arial,sans-serif' font-size='44' font-weight='700' fill='%234255ff'%3E${label}%3C/text%3E%3C/svg%3E`;
+}
+function wordImage(word) {
+  const clean = cleanImgWord(word);
+  if (!clean) return placeholderImage('word');
+  const query = encodeURIComponent(clean.replace(/\s+/g, ','));
+  return `https://loremflickr.com/640/400/${query}?lock=${imageLock(clean)}`;
+}
+const termImage = (t) => (typeof t?.image === 'string' && t.image.trim() ? t.image.trim() : wordImage(t?.term));
+function bindImageFallback(root) {
+  root?.addEventListener(
+    'error',
+    (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== 'IMG' || img.dataset.fallbackApplied) return;
+      img.dataset.fallbackApplied = '1';
+      img.src = placeholderImage(img.dataset.word || 'word');
+      img.classList.add('image-failed');
+    },
+    true
+  );
+}
 
 /* =====================================================================
    Từ điển (Cambridge qua server) & phát âm
@@ -730,7 +758,7 @@ const routes = [
   [/^#\/create(\?.*)?$/, () => viewEditor(null)],
   [/^#\/edit\/([\w-]+)$/, (id) => viewEditor(id)],
   [/^#\/set\/([\w-]+)$/, (id) => viewSet(id)],
-  [/^#\/set\/([\w-]+)\/(flashcards|learn|test|match|spell|connect|fill|cloze)(?:\?.*)?$/, (id, mode) => MODES[mode](id)],
+  [/^#\/set\/([\w-]+)\/(flashcards|image|learn|test|match|spell|connect|fill|cloze)(?:\?.*)?$/, (id, mode) => MODES[mode](id)],
   [/^#\/docs$/, () => viewDocs()],
 ];
 async function route() {
@@ -1769,6 +1797,7 @@ async function openAssignModal(set) {
    ===================================================================== */
 const MODE_LIST = [
   ['flashcards', 'Thẻ ghi nhớ', I.cards],
+  ['image', 'Hình ảnh', I.image],
   ['learn', 'Học', I.learn],
   ['test', 'Kiểm tra', I.test],
   ['match', 'Ghép thẻ', I.match],
@@ -3306,7 +3335,317 @@ async function viewCloze(id) {
   renderPlay();
 }
 
-const MODES = { flashcards: viewFlashcards, learn: viewLearn, test: viewTest, match: viewMatch, spell: viewSpell, connect: viewConnect, fill: viewFill, cloze: viewCloze };
+/* =====================================================================
+   Chế độ: Học bằng hình ảnh (chuyển từ Hành trình Ngữ pháp sang Quizzy)
+   ===================================================================== */
+async function viewImages(id) {
+  const set = await studySet(id);
+  const sKey = 'imgStudy:' + id;
+  const opts = { tab: 'grid', hideWord: false, shuffle: false, starred: false, ...LS.get(sKey, {}) };
+  let deck = [];
+  let revealed = new Set();
+  let quizIdx = 0;
+  let quizScore = 0;
+  let quizWrong = [];
+  let quizChoices = [];
+  let quizPicked = null;
+  let quizHint = false;
+  let quizSaved = false;
+  let quizTimer = null;
+  onLeave(() => clearTimeout(quizTimer));
+
+  const saveOpts = () => LS.set(sKey, opts);
+  const buildDeck = (subset = null) => {
+    let list = subset || (opts.starred ? set.terms.filter((t) => t.starred) : set.terms);
+    if (!list.length) {
+      list = set.terms;
+      if (opts.starred) {
+        opts.starred = false;
+        saveOpts();
+        toast('Chưa có thẻ gắn sao — hiển thị tất cả', true);
+      }
+    }
+    deck = opts.shuffle ? shuffle(list) : [...list];
+    revealed = new Set();
+    quizIdx = 0;
+    quizScore = 0;
+    quizWrong = [];
+    quizPicked = null;
+    quizHint = false;
+    quizSaved = false;
+    if (deck.length) quizChoices = makeChoices(deck[0], set.allTerms || set.terms, 'term', 4);
+  };
+  buildDeck();
+
+  const headerHtml = () => {
+    const hasStar = set.terms.some((t) => t.starred);
+    return `${studyHeader(
+      set,
+      'image',
+      `<div class="tabs" id="imgModeTabs">
+        <button data-tab="grid" class="${opts.tab === 'grid' ? 'on' : ''}">Lưới hình ảnh</button>
+        <button data-tab="quiz" class="${opts.tab === 'quiz' ? 'on' : ''}">Đoán từ qua hình</button>
+      </div>`
+    )}
+    <div class="visual-toolbar card">
+      <div class="visual-toolbar-copy">
+        <b>Luyện nhớ bằng hình ảnh</b>
+        <p class="muted small">${
+          opts.tab === 'grid'
+            ? opts.hideWord
+              ? 'Nhìn hình minh họa, tự nhớ lại từ tiếng Anh rồi bấm Hiện đáp án để kiểm tra.'
+              : 'Nhìn hình minh họa và từ tiếng Anh, tự nhớ nghĩa rồi bấm Hiện nghĩa để kiểm tra.'
+            : 'Nhìn hình minh họa và chọn đúng từ tiếng Anh tương ứng.'
+        }</p>
+      </div>
+      <div class="visual-toolbar-acts">
+        ${
+          opts.tab === 'grid'
+            ? `<label class="switch small"><input type="checkbox" id="vHideWord" ${opts.hideWord ? 'checked' : ''}><span class="tr"></span>Ẩn từ</label>
+               <button class="btn btn-sm" id="vToggleAll">${revealed.size === deck.length ? 'Ẩn tất cả' : 'Hiện tất cả'}</button>`
+            : ''
+        }
+        ${hasStar ? `<button class="btn btn-sm ${opts.starred ? 'btn-primary' : ''}" id="vStarOnly">★ Gắn sao</button>` : ''}
+        <button class="btn btn-sm ${opts.shuffle ? 'btn-primary' : ''}" id="vShuffle">${I.shuffle} Trộn thẻ</button>
+      </div>
+    </div>`;
+  };
+
+  const bindToolbar = () => {
+    $('#imgModeTabs').onclick = (e) => {
+      const b = e.target.closest('[data-tab]');
+      if (!b || b.dataset.tab === opts.tab) return;
+      opts.tab = b.dataset.tab;
+      saveOpts();
+      buildDeck();
+      render();
+    };
+    $('#vHideWord')?.addEventListener('change', (e) => {
+      opts.hideWord = e.target.checked;
+      saveOpts();
+      render();
+    });
+    $('#vToggleAll')?.addEventListener('click', () => {
+      if (revealed.size === deck.length) revealed.clear();
+      else deck.forEach((t) => revealed.add(t.id));
+      render();
+    });
+    $('#vStarOnly')?.addEventListener('click', () => {
+      opts.starred = !opts.starred;
+      saveOpts();
+      buildDeck();
+      render();
+    });
+    $('#vShuffle').onclick = () => {
+      opts.shuffle = !opts.shuffle;
+      saveOpts();
+      buildDeck();
+      render();
+      toast(opts.shuffle ? 'Đã trộn thứ tự thẻ' : 'Đã về thứ tự mặc định');
+    };
+  };
+
+  const renderGrid = () => {
+    app.innerHTML = `<div class="page">
+      ${headerHtml()}
+      <div class="visual-grid" id="visualGrid">
+        ${deck
+          .map((t) => {
+            const isOpen = revealed.has(t.id);
+            const hideTerm = opts.hideWord && !isOpen;
+            const ipa = ipaOf(t);
+            return `<article class="visual-card" data-id="${t.id}">
+              <div class="visual-media">
+                <img class="visual-img" src="${esc(termImage(t))}" data-word="${esc(t.term)}" alt="Hình minh họa cho từ ${esc(t.term)}" loading="lazy" referrerpolicy="no-referrer" />
+              </div>
+              <div class="visual-body">
+                <div class="visual-head">
+                  <strong class="visual-term ${hideTerm ? 'masked' : ''}">${hideTerm ? '• • • • •' : esc(t.term)}</strong>
+                  <div class="row" style="gap:2px">
+                    ${hideTerm ? '' : `<button class="icon-btn sm" data-act="audio" title="Phát âm">${I.sound}</button>`}
+                    <button class="icon-btn sm ${t.starred ? 'on' : ''}" data-act="star" title="Gắn sao">${t.starred ? I.starFill : I.star}</button>
+                  </div>
+                </div>
+                ${!hideTerm && (ipa || t.pos) ? `<div class="visual-meta">${ipaLink(ipa, t.term)}${t.pos ? ` <span class="muted small">· <i>${esc(t.pos)}</i></span>` : ''}</div>` : ''}
+                <button class="btn btn-sm ${isOpen ? 'btn-primary' : ''} visual-reveal" data-act="reveal">${
+                  isOpen ? (opts.hideWord ? 'Ẩn đáp án' : 'Ẩn nghĩa') : opts.hideWord ? 'Hiện đáp án' : 'Hiện nghĩa'
+                }</button>
+                <div class="visual-meaning ${isOpen ? '' : 'hidden'}">
+                  <div>${esc(t.definition)}</div>
+                  ${t.example ? `<div class="visual-ex">“${esc(t.example)}”</div>` : ''}
+                </div>
+              </div>
+            </article>`;
+          })
+          .join('')}
+      </div>
+    </div>`;
+    bindToolbar();
+    const grid = $('#visualGrid');
+    bindImageFallback(grid);
+    grid.onclick = async (e) => {
+      const card = e.target.closest('.visual-card');
+      if (!card) return;
+      const t = deck.find((x) => x.id === card.dataset.id);
+      if (!t) return;
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'audio') return playTerm(t);
+      if (act === 'star') {
+        await toggleStar(set, t);
+        return render();
+      }
+      if (act === 'reveal') {
+        if (revealed.has(t.id)) revealed.delete(t.id);
+        else {
+          revealed.add(t.id);
+          if (opts.hideWord) playTerm(t);
+        }
+        return render();
+      }
+    };
+  };
+
+  const nextQuiz = () => {
+    quizIdx++;
+    quizPicked = null;
+    quizHint = false;
+    if (quizIdx < deck.length) quizChoices = makeChoices(deck[quizIdx], set.allTerms || set.terms, 'term', 4);
+    render();
+  };
+
+  const renderQuiz = () => {
+    if (quizIdx >= deck.length) {
+      if (!quizSaved) {
+        quizSaved = true;
+        patchProg(set, { seenIds: deck.map((t) => t.id) });
+      }
+      app.innerHTML = `<div class="page page-narrow">
+        ${headerHtml()}
+        <div class="q-card center-box">
+          <div style="font-size:56px">${quizWrong.length ? '🖼️' : '🏆'}</div>
+          <h1>Đúng ${quizScore} / ${deck.length} hình</h1>
+          <p class="muted">${
+            quizWrong.length
+              ? `Cần xem lại: ${quizWrong.map((t) => `<b>${esc(t.term)}</b>`).join(', ')}`
+              : 'Tuyệt vời! Bạn nhận diện chính xác tất cả hình ảnh.'
+          }</p>
+          <div class="row wrap" style="justify-content:center;margin-top:18px">
+            ${quizWrong.length ? '<button class="btn btn-primary" id="vRedoWrong">Ôn lại từ sai</button>' : ''}
+            <button class="btn ${quizWrong.length ? '' : 'btn-primary'}" id="vRestart">Làm lại</button>
+            <button class="btn" id="vBackGrid">Xem lưới hình ảnh</button>
+          </div>
+        </div>
+      </div>`;
+      bindToolbar();
+      $('#vRestart').onclick = () => {
+        buildDeck();
+        render();
+      };
+      $('#vRedoWrong')?.addEventListener('click', () => {
+        buildDeck(quizWrong);
+        render();
+      });
+      $('#vBackGrid').onclick = () => {
+        opts.tab = 'grid';
+        saveOpts();
+        buildDeck();
+        render();
+      };
+      return;
+    }
+
+    const t = deck[quizIdx];
+    const done = quizPicked !== null;
+    const ok = done && norm(quizChoices[quizPicked]) === norm(t.term);
+    app.innerHTML = `<div class="page page-narrow">
+      ${headerHtml()}
+      <div class="learn-progress"><div class="bar" style="flex:1"><div style="width:${((quizIdx + (done ? 1 : 0)) / deck.length) * 100}%"></div></div>
+        <span class="small muted">${quizIdx + 1} / ${deck.length}</span></div>
+      <div class="q-card" id="visualQuizCard">
+        <div class="row between wrap">
+          <span class="q-label">Nhìn hình và chọn từ tiếng Anh đúng</span>
+          <div class="row" style="gap:4px">
+            <button class="btn btn-ghost btn-sm" id="vHintBtn">${quizHint ? 'Ẩn gợi ý nghĩa' : 'Gợi ý nghĩa'}</button>
+            <button class="icon-btn sm ${t.starred ? 'on' : ''}" id="vQuizStar" title="Gắn sao">${t.starred ? I.starFill : I.star}</button>
+          </div>
+        </div>
+        <div class="visual-quiz-media">
+          <img class="visual-quiz-img" src="${esc(termImage(t))}" data-word="${esc(t.term)}" alt="Hình minh họa" referrerpolicy="no-referrer" />
+        </div>
+        ${quizHint || done ? `<div class="visual-quiz-hint"><b>Nghĩa:</b> ${esc(t.definition)}${done && ipaOf(t) ? ` · ${ipaLink(ipaOf(t), t.term)}` : ''}</div>` : ''}
+        <div class="choices" style="margin-top:14px">
+          ${quizChoices
+            .map((c, i) => {
+              let cls = '';
+              if (done) {
+                if (norm(c) === norm(t.term)) cls = 'correct';
+                else if (i === quizPicked) cls = 'wrong';
+              }
+              return `<button class="choice ${cls}" data-ci="${i}" ${done ? 'disabled' : ''}><span class="k">${i + 1}</span><span>${esc(c)}</span></button>`;
+            })
+            .join('')}
+        </div>
+        ${
+          done
+            ? `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? 'Chính xác!' : `Chưa đúng! Đáp án là <b>${esc(t.term)}</b>`}</div>
+               <div class="row between" style="margin-top:12px">
+                 <button class="btn btn-sm" id="vQuizSay">${I.sound} Nghe phát âm</button>
+                 <button class="btn btn-primary" id="vQuizNext">Tiếp tục <span class="small" style="opacity:.7">(Enter)</span></button>
+               </div>`
+            : `<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn btn-ghost btn-sm" id="vQuizSkip">Bạn không biết?</button></div>`
+        }
+      </div>
+    </div>`;
+    bindToolbar();
+    bindImageFallback($('#visualQuizCard'));
+    const pick = (i) => {
+      if (quizPicked !== null) return;
+      quizPicked = i;
+      const right = i >= 0 && norm(quizChoices[i]) === norm(t.term);
+      if (right) {
+        quizScore++;
+        playTerm(t);
+        quizTimer = setTimeout(nextQuiz, 1000);
+      } else {
+        quizWrong.push(t);
+      }
+      render();
+    };
+    $$('[data-ci]').forEach((b) => (b.onclick = () => pick(+b.dataset.ci)));
+    $('#vQuizSkip')?.addEventListener('click', () => pick(-1));
+    $('#vQuizNext')?.addEventListener('click', () => {
+      clearTimeout(quizTimer);
+      nextQuiz();
+    });
+    $('#vQuizSay')?.addEventListener('click', () => playTerm(t));
+    $('#vHintBtn').onclick = () => {
+      quizHint = !quizHint;
+      render();
+    };
+    $('#vQuizStar').onclick = async () => {
+      await toggleStar(set, t);
+      render();
+    };
+  };
+
+  const render = () => (opts.tab === 'quiz' ? renderQuiz() : renderGrid());
+  const onKey = (e) => {
+    if (opts.tab !== 'quiz' || quizIdx >= deck.length || $('.modal-bg') || e.target.closest('input, textarea, select')) return;
+    if (quizPicked === null && /^[1-4]$/.test(e.key)) {
+      const i = +e.key - 1;
+      if (i < quizChoices.length) $$('[data-ci]')[i]?.click();
+    } else if (quizPicked !== null && e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(quizTimer);
+      nextQuiz();
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  onLeave(() => document.removeEventListener('keydown', onKey));
+  render();
+}
+
+const MODES = { flashcards: viewFlashcards, image: viewImages, learn: viewLearn, test: viewTest, match: viewMatch, spell: viewSpell, connect: viewConnect, fill: viewFill, cloze: viewCloze };
 
 /* =====================================================================
    Đăng nhập / tài khoản

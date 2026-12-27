@@ -602,3 +602,29 @@ body.drag-file::after {
 @media (max-width: 800px) { .dash-top { grid-template-columns: 1fr; } }
 
 #muteBtn.on { color: var(--error); }
+
+/* ---------- Học bằng hình ảnh ---------- */
+.visual-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 16px 20px; margin-bottom: 18px; }
+.visual-toolbar-copy p { margin: 4px 0 0; }
+.visual-toolbar-acts { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.visual-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.visual-card { background: var(--surface); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--border); display: flex; flex-direction: column; }
+.visual-media { position: relative; aspect-ratio: 16 / 10; background: var(--surface-2); overflow: hidden; }
+.visual-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.visual-img.image-failed, .visual-quiz-img.image-failed { object-fit: contain; }
+.visual-body { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.visual-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.visual-term { font-size: 18px; font-weight: 700; word-break: break-word; }
+.visual-term.masked { color: var(--muted); letter-spacing: 2px; }
+.visual-meta { font-size: 13px; }
+.visual-reveal { align-self: flex-start; margin-top: 2px; }
+.visual-meaning { padding: 10px 12px; border-radius: 10px; background: var(--success-soft); color: var(--text); font-size: 14px; line-height: 1.5; }
+.visual-ex { margin-top: 6px; font-size: 12.5px; font-style: italic; color: var(--muted); }
+.visual-quiz-media { margin: 14px 0; border-radius: 12px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); display: grid; place-items: center; max-height: 280px; }
+.visual-quiz-img { width: 100%; max-height: 280px; object-fit: contain; display: block; }
+.visual-quiz-hint { padding: 10px 12px; border-radius: 10px; background: var(--primary-soft); font-size: 14px; }
+@media (max-width: 640px) {
+  .visual-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .visual-body { padding: 10px; }
+  .visual-term { font-size: 15px; }
+}
