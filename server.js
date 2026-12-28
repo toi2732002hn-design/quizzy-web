@@ -15,6 +15,7 @@ const SEED_FILE = path.join(__dirname, 'seed', 'db.json');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 dict.setCacheFile(path.join(DATA_DIR, 'dict-cache.json'));
+images.setAutoStore(path.join(DATA_DIR, 'image-cache.json'), UPLOAD_DIR, path.join(__dirname, 'public', 'word-images.json'));
 
 /* =====================================================================
    Lưu trữ: một file JSON duy nhất
@@ -820,6 +821,8 @@ app.get('/api/images/search', requireUser, async (req, res) => {
   }
 });
 
+app.get('/api/images/auto', requireUser, (req, res, next) => images.autoImage(String(req.query.q || '')).then((url) => res.json({ url }), next));
+
 app.post('/api/images/import', requireUser, async (req, res) => {
   try {
     const { buffer, ext } = await images.download(String(req.body.url || ''));
@@ -925,6 +928,7 @@ app.post('/api/import', requireUser, express.raw({ type: () => true, limit: '40m
   }
   save();
   res.status(201).json(created.map((s) => setSummary(s, req.user)));
+  for (const s of created) for (const t of s.terms) if (!t.image) images.autoImage(t.term); // tìm sẵn ảnh
   for (const s of created) fillMissing(s.id).catch((err) => console.warn('[fill]', err.message));
 });
 

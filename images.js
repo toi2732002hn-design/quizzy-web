@@ -1,6 +1,9 @@
 // Tìm ảnh minh họa miễn phí (Openverse, dự phòng Wikimedia Commons) và tải ảnh về máy chủ.
 const dns = require('dns').promises;
 const net = require('net');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 
 const UA = 'Quizzy/1.0 (vocabulary flashcards app)';
 const MAX_BYTES = 6 * 1024 * 1024;
@@ -50,8 +53,8 @@ async function search(q) {
   const key = q.toLowerCase();
   const hit = cache.get(key);
   if (hit && hit.expires > Date.now()) return hit.value;
-  let items = [];
   let source = 'openverse';
+  let items = [];
   try {
     items = await openverse(q);
   } catch (err) {
@@ -95,4 +98,96 @@ async function download(url) {
   return { buffer: buf, ext };
 }
 
-module.exports = { search, download, extFor };
+/* ---------- Tự tìm ảnh cho từ chưa có ảnh: tìm một lần rồi lưu về máy ---------- */
+/** "to brush my hair" → "brush my hair"; phải khớp với imageQuery() trong public/app.js */
+const imageQuery = (term) => String(term ?? '').replace(/\(.*?\)|\[.*?\]|\.{2,}|…/g, ' ').split('/')[0].trim().replace(/^to /i, '').replace(/\s+/g, ' ').slice(0, 100).toLowerCase();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let auto = { file: null, dir: null, found: {}, bundled: {} };
+function setAutoStore(file, dir, bundledFile) {
+  const read = (f) => {
+    try {
+      return JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch {
+      return {};
+    }
+  };
+  auto = { file, dir, found: read(file), bundled: read(bundledFile) };
+}
+/** Bị chặn vì gọi quá nhanh (429) thì chờ rồi thử lại */
+async function patiently(fn) {
+  for (const wait of [4000, 12000, 30000]) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!/429/.test(err.message)) throw err;
+      await sleep(wait);
+    }
+  }
+  return fn();
+}
+/** Ảnh đầu bài Wikipedia, tối đa 50 từ mỗi lượt gọi */
+async function wikiThumbs(words) {
+  const title = (q) => q.replace(/[|#<>[\]{}_]/g, ' ').trim();
+  const { query = {} } = await getJson(`https://en.wikipedia.org/w/api.php?action=query&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=500&pilimit=50&format=json&formatversion=2&titles=${encodeURIComponent(words.map(title).join('|'))}`);
+  const to = new Map([...(query.normalized || []), ...(query.redirects || [])].map((x) => [x.from, x.to]));
+  const thumbs = new Map((query.pages || []).map((p) => [p.title, p.thumbnail?.source]));
+  return new Map(
+    words.map((q) => {
+      let t = title(q);
+      for (let i = 0; i < 4 && to.has(t); i++) t = to.get(t);
+      return [q, thumbs.get(t)];
+    })
+  );
+}
+const waiting = new Map(); // từ -> { promise, resolve }
+let working = false;
+async function work() {
+  if (working) return;
+  working = true;
+  await sleep(200); // gom các từ được hỏi gần như cùng lúc
+  while (waiting.size) {
+    const words = [...waiting.keys()].slice(0, 50);
+    const thumbs = await patiently(() => wikiThumbs(words)).catch((err) => (console.warn('[ảnh]', err.message), new Map()));
+    const queue = [...words];
+    const one = async () => {
+      for (let q; (q = queue.shift()); ) {
+        let url = null;
+        try {
+          const src = thumbs.get(q) || (await openverse(q))[0]?.thumb;
+          if (src) {
+            const { buffer, ext } = await patiently(() => download(src));
+            const name = `tu-tim-${crypto.createHash('md5').update(q).digest('hex').slice(0, 16)}.${ext}`;
+            fs.writeFileSync(path.join(auto.dir, name), buffer);
+            url = auto.found[q] = `/uploads/${name}`;
+          }
+        } catch (err) {
+          console.warn('[ảnh]', q, err.message);
+        }
+        waiting.get(q).resolve(url);
+        waiting.delete(q);
+      }
+    };
+    await Promise.all([one(), one(), one()]);
+    try {
+      fs.writeFileSync(auto.file, JSON.stringify(auto.found, null, 1));
+    } catch (err) {
+      console.warn('[ảnh]', err.message);
+    }
+  }
+  working = false;
+}
+/** Đường dẫn ảnh của một từ, hoặc null nếu không tìm được */
+function autoImage(term) {
+  const q = imageQuery(term);
+  if (!q || auto.bundled[q]) return Promise.resolve(null);
+  if (auto.found[q]) return Promise.resolve(auto.found[q]);
+  if (!waiting.has(q)) {
+    const w = {};
+    w.promise = new Promise((r) => (w.resolve = r));
+    waiting.set(q, w);
+    work();
+  }
+  return waiting.get(q).promise;
+}
+
+module.exports = { search, download, extFor, autoImage, setAutoStore };

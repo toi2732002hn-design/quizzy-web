@@ -371,8 +371,8 @@ function findImage(q) {
   if (!foundImages.has(q))
     foundImages.set(
       q,
-      api('/images/search?q=' + encodeURIComponent(q))
-        .then((r) => r.items[0]?.thumb || NO_IMAGE)
+      api('/images/auto?q=' + encodeURIComponent(q))
+        .then((r) => r.url || NO_IMAGE)
         .catch(() => {
           foundImages.delete(q);
           return NO_IMAGE;
@@ -380,9 +380,25 @@ function findImage(q) {
     );
   return foundImages.get(q);
 }
+/** Bộ ảnh có sẵn (public/word-images.json): từ → tên file ảnh hoặc biểu tượng. Dấu "!" ở cuối = từ khó, khi đố thì chọn nghĩa tiếng Việt. */
+let wordPics = null;
+const loadWordPics = async () => (wordPics ||= await fetch('/word-images.json').then((r) => (r.ok ? r.json() : {})).catch(() => null)) || {};
+const emojiImage = (e) =>
+  'data:image/svg+xml;charset=UTF-8,' +
+  encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="#eef1ff"/><text x="320" y="210" text-anchor="middle" dominant-baseline="central" font-size="${[...new Intl.Segmenter().segment(e)].length > 2 ? 120 : 160}" font-family="Segoe UI Emoji,Apple Color Emoji,Noto Color Emoji,sans-serif">${e}</text></svg>`);
+/** { src } nếu đã có ảnh, { q } nếu phải tìm trên mạng; hard = ảnh không đủ để đoán chắc từ tiếng Anh */
+function pictureOf(t) {
+  if (t.image) return { src: t.image, hard: false };
+  const q = imageQuery(t.term);
+  const p = wordPics?.[q.toLowerCase()];
+  if (!p) return { q, hard: true };
+  return /\.jpg!?$/.test(p) ? { src: '/word-img/' + p.replace('!', ''), hard: p.endsWith('!') } : { src: emojiImage(p), hard: true };
+}
 /** Ảnh lỗi không được hiện từ tiếng Anh, vì sẽ lộ đáp án. */
-const studyImg = (t, cls) =>
-  `<img class="${cls}" ${t.image ? `src="${esc(t.image)}"` : `data-q="${esc(imageQuery(t.term))}"`} alt="Hình minh họa" referrerpolicy="no-referrer" />`;
+const studyImg = (t, cls) => {
+  const p = pictureOf(t);
+  return `<img class="${cls}" ${p.src ? `src="${esc(p.src)}"` : `data-q="${esc(p.q)}"`} alt="Hình minh họa" loading="lazy" referrerpolicy="no-referrer" />`;
+};
 /** Thẻ chưa có ảnh: chỉ tìm khi cuộn tới, để không gọi hàng trăm lượt cùng lúc. */
 function loadStudyImages(root) {
   root.addEventListener(
@@ -3353,7 +3369,7 @@ async function viewCloze(id) {
    Chế độ: Học bằng hình ảnh (chuyển từ Hành trình Ngữ pháp sang Quizzy)
    ===================================================================== */
 async function viewImages(id) {
-  const set = await studySet(id);
+  const [set] = await Promise.all([studySet(id), loadWordPics()]);
   const sKey = 'imgStudy:' + id;
   const opts = { tab: 'grid', hideWord: false, shuffle: false, starred: false, ...LS.get(sKey, {}) };
   let deck = [];
@@ -3368,6 +3384,14 @@ async function viewImages(id) {
   let quizTimer = null;
   onLeave(() => clearTimeout(quizTimer));
 
+  let quizField = 'term'; // từ khó: 'definition'
+  const makeQuiz = (t) => {
+    const pic = pictureOf(t);
+    quizField = pic.hard ? 'definition' : 'term';
+    // từ dùng chung một ảnh (car / automobile) hoặc cùng nghĩa thì không làm phương án nhiễu
+    const pool = (set.allTerms || set.terms).filter((x) => x.id !== t.id && norm(x.definition) !== norm(t.definition) && norm(x.term) !== norm(t.term) && (!pic.src || pictureOf(x).src !== pic.src));
+    quizChoices = makeChoices(t, pool, pic.hard ? 'def' : 'term', 4);
+  };
   const saveOpts = () => LS.set(sKey, opts);
   const buildDeck = (subset = null) => {
     let list = subset || (opts.starred ? set.terms.filter((t) => t.starred) : set.terms);
@@ -3387,7 +3411,7 @@ async function viewImages(id) {
     quizPicked = null;
     quizHint = false;
     quizSaved = false;
-    if (deck.length) quizChoices = makeChoices(deck[0], set.allTerms || set.terms, 'term', 4);
+    if (deck.length) makeQuiz(deck[0]);
   };
   buildDeck();
 
@@ -3409,7 +3433,7 @@ async function viewImages(id) {
             ? opts.hideWord
               ? 'Nhìn hình minh họa, tự nhớ lại từ tiếng Anh rồi bấm Hiện đáp án để kiểm tra.'
               : 'Nhìn hình minh họa và từ tiếng Anh, tự nhớ nghĩa rồi bấm Hiện nghĩa để kiểm tra.'
-            : 'Nhìn hình minh họa và chọn đúng từ tiếng Anh tương ứng.'
+            : 'Nhìn hình rồi chọn từ tiếng Anh. Từ khó đoán qua hình thì chọn nghĩa tiếng Việt.'
         }</p>
       </div>
       <div class="visual-toolbar-acts">
@@ -3523,7 +3547,7 @@ async function viewImages(id) {
     quizIdx++;
     quizPicked = null;
     quizHint = false;
-    if (quizIdx < deck.length) quizChoices = makeChoices(deck[quizIdx], set.allTerms || set.terms, 'term', 4);
+    if (quizIdx < deck.length) makeQuiz(deck[quizIdx]);
     render();
   };
 
@@ -3570,29 +3594,31 @@ async function viewImages(id) {
 
     const t = deck[quizIdx];
     const done = quizPicked !== null;
-    const ok = done && norm(quizChoices[quizPicked]) === norm(t.term);
+    const hard = quizField === 'definition';
+    const ok = done && quizChoices[quizPicked] === t[quizField];
     app.innerHTML = `<div class="page page-narrow">
       ${headerHtml()}
       <div class="learn-progress"><div class="bar" style="flex:1"><div style="width:${((quizIdx + (done ? 1 : 0)) / deck.length) * 100}%"></div></div>
         <span class="small muted">${quizIdx + 1} / ${deck.length}</span></div>
       <div class="q-card" id="visualQuizCard">
         <div class="row between wrap">
-          <span class="q-label">Nhìn hình và chọn từ tiếng Anh đúng</span>
+          <span class="q-label">${hard ? 'Nhìn hình và chọn nghĩa tiếng Việt đúng' : 'Nhìn hình và chọn từ tiếng Anh đúng'}</span>
           <div class="row" style="gap:4px">
-            <button class="btn btn-ghost btn-sm" id="vHintBtn">${quizHint ? 'Ẩn gợi ý nghĩa' : 'Gợi ý nghĩa'}</button>
+            ${hard ? '' : `<button class="btn btn-ghost btn-sm" id="vHintBtn">${quizHint ? 'Ẩn gợi ý nghĩa' : 'Gợi ý nghĩa'}</button>`}
             <button class="icon-btn sm ${t.starred ? 'on' : ''}" id="vQuizStar" title="Gắn sao">${t.starred ? I.starFill : I.star}</button>
           </div>
         </div>
         <div class="visual-quiz-media">
           ${studyImg(t, 'visual-quiz-img')}
         </div>
-        ${quizHint || done ? `<div class="visual-quiz-hint"><b>Nghĩa:</b> ${esc(t.definition)}${done && ipaOf(t) ? ` · ${ipaLink(ipaOf(t), t.term)}` : ''}</div>` : ''}
+        ${hard ? `<div class="visual-quiz-word">${esc(t.term)}</div>` : ''}
+        ${(quizHint && !hard) || done ? `<div class="visual-quiz-hint"><b>Nghĩa:</b> ${esc(t.definition)}${done && ipaOf(t) ? ` · ${ipaLink(ipaOf(t), t.term)}` : ''}</div>` : ''}
         <div class="choices" style="margin-top:14px">
           ${quizChoices
             .map((c, i) => {
               let cls = '';
               if (done) {
-                if (norm(c) === norm(t.term)) cls = 'correct';
+                if (c === t[quizField]) cls = 'correct';
                 else if (i === quizPicked) cls = 'wrong';
               }
               return `<button class="choice ${cls}" data-ci="${i}" ${done ? 'disabled' : ''}><span class="k">${i + 1}</span><span>${esc(c)}</span></button>`;
@@ -3601,7 +3627,7 @@ async function viewImages(id) {
         </div>
         ${
           done
-            ? `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? 'Chính xác!' : `Chưa đúng! Đáp án là <b>${esc(t.term)}</b>`}</div>
+            ? `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? 'Chính xác!' : `Chưa đúng! Đáp án là <b>${esc(t[quizField])}</b>`}</div>
                <div class="row between" style="margin-top:12px">
                  <button class="btn btn-sm" id="vQuizSay">${I.sound} Nghe phát âm</button>
                  <button class="btn btn-primary" id="vQuizNext">Tiếp tục <span class="small" style="opacity:.7">(Enter)</span></button>
@@ -3615,7 +3641,7 @@ async function viewImages(id) {
     const pick = (i) => {
       if (quizPicked !== null) return;
       quizPicked = i;
-      const right = i >= 0 && norm(quizChoices[i]) === norm(t.term);
+      const right = i >= 0 && quizChoices[i] === t[quizField];
       if (right) {
         quizScore++;
         playTerm(t);
@@ -3632,10 +3658,10 @@ async function viewImages(id) {
       nextQuiz();
     });
     $('#vQuizSay')?.addEventListener('click', () => playTerm(t));
-    $('#vHintBtn').onclick = () => {
+    $('#vHintBtn')?.addEventListener('click', () => {
       quizHint = !quizHint;
       render();
-    };
+    });
     $('#vQuizStar').onclick = async () => {
       await toggleStar(set, t);
       render();

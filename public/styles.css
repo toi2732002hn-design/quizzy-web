@@ -621,6 +621,7 @@ body.drag-file::after {
 .visual-ex { margin-top: 6px; font-size: 12.5px; font-style: italic; color: var(--muted); }
 .visual-quiz-media { margin: 14px 0; border-radius: 12px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); display: grid; place-items: center; max-height: 280px; }
 .visual-quiz-img { width: 100%; max-height: 280px; object-fit: contain; display: block; }
+.visual-quiz-word { font-size: 24px; font-weight: 700; text-align: center; margin-bottom: 12px; }
 .visual-quiz-hint { padding: 10px 12px; border-radius: 10px; background: var(--primary-soft); font-size: 14px; }
 @media (max-width: 640px) {
   .visual-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
