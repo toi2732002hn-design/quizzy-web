@@ -62,6 +62,36 @@ const authHeaders = () => {
   const tk = LS.get('token', null);
   return tk ? { Authorization: 'Bearer ' + tk } : {};
 };
+/* Bản sao học phần và tiến độ trên thiết bị này, để khôi phục khi máy chủ bị mất dữ liệu.
+   shortcut: không gồm file ảnh tự chèn và PDF; cần ổ lưu cố định trên máy chủ thì mới giữ được hai thứ đó. */
+let backupTimer = null;
+function scheduleBackup() {
+  if (!window.caches || LS.get('restorePending', false)) return; // chưa khôi phục xong thì không ghi đè bản sao
+  clearTimeout(backupTimer);
+  backupTimer = setTimeout(async () => {
+    try {
+      const data = await api('/sync/export');
+      data.sets = data.sets.filter((x) => x.ownerId === me.id);
+      await (await caches.open('quizzy-backup')).put('/backup.json', new Response(JSON.stringify(data)));
+    } catch (err) {
+      console.warn('Chưa lưu được bản sao', err);
+    }
+  }, 1000);
+}
+async function restoreBackup() {
+  LS.set('restorePending', true);
+  try {
+    const code = LS.get('syncCode', '');
+    if (code) me = (await api('/sync/restore', { method: 'POST', body: { code } })).user;
+    const saved = window.caches && (await caches.match('/backup.json', { cacheName: 'quizzy-backup' }));
+    const r = saved ? await api('/sync/import', { method: 'POST', body: await saved.json() }) : {};
+    LS.del('restorePending');
+    if (r.added) toast(`Đã khôi phục ${r.added} học phần từ bản sao trên thiết bị này`);
+  } catch (err) {
+    console.error('Không khôi phục được bản sao', err);
+    toast('Chưa khôi phục được học phần, hãy tải lại trang', true);
+  }
+}
 async function api(path, opts = {}) {
   const res = await fetch('/api' + path, {
     method: opts.method || 'GET',
@@ -71,9 +101,8 @@ async function api(path, opts = {}) {
   });
   if (res.status === 401 && !path.startsWith('/auth/')) {
     LS.del('token');
+    if (me) location.reload(); // mở lại sẽ tạo phiên mới và khôi phục bản sao
     me = null;
-    renderUserChip();
-    location.hash = '#/login';
   }
   if (!res.ok) {
     let msg = `Lỗi ${res.status}`;
@@ -84,6 +113,7 @@ async function api(path, opts = {}) {
     err.status = res.status;
     throw err;
   }
+  if (opts.method && opts.method !== 'GET' && !path.startsWith('/auth/')) scheduleBackup();
   return res.status === 204 ? null : res.json();
 }
 
@@ -185,6 +215,7 @@ async function importFiles(files) {
     created.push(...j);
   }
   if (!created.length) return;
+  scheduleBackup();
   const cards = created.reduce((n, x) => n + x.termCount, 0);
   toast(`Đã nhập ${created.length} học phần (${cards} thẻ). Thẻ thiếu phiên âm sẽ được tự tra trong giây lát.`);
   location.hash = created.length === 1 ? '#/set/' + created[0].id : '#/library';
@@ -1097,7 +1128,9 @@ async function viewSync() {
     if (!code) return toast('Hãy nhập mã đồng bộ', true);
     try {
       const result = await api('/sync/join', { method: 'POST', body: { code } });
+      LS.set('syncCode', code);
       finishLogin(result);
+      scheduleBackup();
       toast('Đã liên kết dữ liệu với thiết bị chính');
     } catch (err) {
       toast(err.message, true);
@@ -4333,6 +4366,7 @@ const refreshSoon = debounce(() => {
 }, 400);
 
 function handleLive(ev) {
+  scheduleBackup(); // gồm cả phiên âm, nghĩa máy chủ tự điền sau khi nhập
   const h = location.hash;
   const who = esc(ev.byName || 'Ai đó');
   if (ev.type === 'set') {
@@ -4365,21 +4399,32 @@ async function init() {
   // Báo cho server (bản cài trên máy) biết cửa sổ vẫn đang mở, kể cả khi đang ở màn hình đăng nhập
   setInterval(() => fetch('/api/info').catch(() => {}), 30000);
   if (LS.get('token', null)) {
-    try {
-      me = await api('/auth/me');
-    } catch {
-      me = null;
+    // Chỉ bỏ phiên cũ khi máy chủ nói phiên không còn (401). Rớt mạng hoặc máy chủ đang khởi động thì chờ.
+    for (let i = 0; !me; i++) {
+      try {
+        me = await api('/auth/me');
+      } catch (err) {
+        if (err.status === 401) break;
+        if (i === 20) {
+          app.innerHTML = '<div class="page"><div class="empty"><h2>Chưa kết nối được máy chủ</h2><p class="muted">Dữ liệu của bạn vẫn còn. Hãy thử tải lại trang.</p></div></div>';
+          return;
+        }
+        await sleep(3000);
+      }
     }
   }
+  if (me && LS.get('restorePending', false)) await restoreBackup();
   if (!me) {
     try {
       const guest = await api('/auth/guest', { method: 'POST' });
       LS.set('token', guest.token);
       me = guest.user;
+      await restoreBackup();
     } catch (err) {
       console.error('Không thể mở chế độ học khách', err);
     }
   }
+  if (me) scheduleBackup();
   renderUserChip();
   startLive();
   refreshNotifications();

@@ -569,6 +569,18 @@ app.post('/api/sync/join', requireUser, (req, res) => {
   res.json({ token: req.token, user: publicUser(target), linkedDevices: Object.values(db.sessions).filter((s) => s.userId === target.id).length });
 });
 
+// Máy chủ mất dữ liệu (không có ổ lưu): thiết bị đầu tiên quay lại đăng ký lại mã cũ, thiết bị sau dùng mã đó để về chung một hồ sơ.
+app.post('/api/sync/restore', requireUser, (req, res) => {
+  const code = normalizeSyncCode(req.body?.code);
+  if (code.length !== 16) return res.status(400).json({ error: 'Mã đồng bộ không hợp lệ' });
+  const profile = db.syncProfiles.find((p) => p.codeHash === syncCodeHash(code));
+  const target = profile && userById(profile.userId);
+  if (target) mergeUserData(req.user.id, target.id);
+  else db.syncProfiles.push({ userId: req.user.id, codeHash: syncCodeHash(code), codeHint: `${code.slice(0, 4)}-••••-••••-••••`, createdAt: now() });
+  save();
+  res.json({ user: publicUser(target || req.user) });
+});
+
 app.get('/api/sync/export', requireUser, (req, res) => {
   const sets = db.sets.filter((s) => canView(s, req.user));
   const progress = Object.fromEntries(sets.map((s) => [s.id, db.progress[progressKey(req.user.id, s.id)] || getProgress(req.user.id, s.id)]));
