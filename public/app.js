@@ -362,33 +362,47 @@ const ipaOf = (t, acc = accent) => (acc === 'us' ? t.ipaUs || t.ipaUk : t.ipaUk 
 const ipaLink = (ipa, word, cls = '') =>
   ipa ? `<span class="ipa ipa-link ${cls}" data-ipa="${esc(ipa)}" data-word="${esc(word || '')}" title="Bấm để xem cách đọc từng âm">${esc(ipa)}</span>` : '';
 const imgTag = (t, cls = 'card-img') => (t.image ? `<img class="${cls}" src="${esc(t.image)}" alt="" loading="lazy" />` : '');
-const cleanImgWord = (word) => String(word ?? '').replace(/[\t\r\n"]+/g, ' ').trim().slice(0, 200);
-function imageLock(word) {
-  return [...String(word ?? '')].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7) % 1000;
+const NO_IMAGE = "data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='400' viewBox='0 0 640 400'%3E%3Crect width='640' height='400' fill='%23eef1ff'/%3E%3Ctext x='320' y='212' text-anchor='middle' font-family='Arial,sans-serif' font-size='34' fill='%236b7390'%3E" + encodeURIComponent('Chưa có ảnh') + '%3C/text%3E%3C/svg%3E';
+/** "to brush my hair" → "brush my hair"; bỏ phần sau "/" và trong ngoặc */
+const imageQuery = (term) => String(term ?? '').replace(/\(.*?\)|\[.*?\]|\.{2,}|…/g, ' ').split('/')[0].trim().replace(/^to /i, '').replace(/\s+/g, ' ');
+const foundImages = new Map(); // từ khóa -> Promise<đường dẫn ảnh>
+function findImage(q) {
+  if (!q) return Promise.resolve(NO_IMAGE);
+  if (!foundImages.has(q))
+    foundImages.set(
+      q,
+      api('/images/search?q=' + encodeURIComponent(q))
+        .then((r) => r.items[0]?.thumb || NO_IMAGE)
+        .catch(() => {
+          foundImages.delete(q);
+          return NO_IMAGE;
+        })
+    );
+  return foundImages.get(q);
 }
-function placeholderImage(word) {
-  const label = encodeURIComponent(cleanImgWord(word) || 'word');
-  return `data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='400' viewBox='0 0 640 400'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1' y1='0' y2='1'%3E%3Cstop stop-color='%23eef1ff'/%3E%3Cstop offset='1' stop-color='%23f6f7fb'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='640' height='400' fill='url(%23g)'/%3E%3Ctext x='320' y='205' text-anchor='middle' font-family='Arial,sans-serif' font-size='44' font-weight='700' fill='%234255ff'%3E${label}%3C/text%3E%3C/svg%3E`;
-}
-function wordImage(word) {
-  const clean = cleanImgWord(word);
-  if (!clean) return placeholderImage('word');
-  const query = encodeURIComponent(clean.replace(/\s+/g, ','));
-  return `https://loremflickr.com/640/400/${query}?lock=${imageLock(clean)}`;
-}
-const termImage = (t) => (typeof t?.image === 'string' && t.image.trim() ? t.image.trim() : wordImage(t?.term));
-function bindImageFallback(root) {
-  root?.addEventListener(
+/** Ảnh lỗi không được hiện từ tiếng Anh, vì sẽ lộ đáp án. */
+const studyImg = (t, cls) =>
+  `<img class="${cls}" ${t.image ? `src="${esc(t.image)}"` : `data-q="${esc(imageQuery(t.term))}"`} alt="Hình minh họa" referrerpolicy="no-referrer" />`;
+/** Thẻ chưa có ảnh: chỉ tìm khi cuộn tới, để không gọi hàng trăm lượt cùng lúc. */
+function loadStudyImages(root) {
+  root.addEventListener(
     'error',
     (e) => {
-      const img = e.target;
-      if (!img || img.tagName !== 'IMG' || img.dataset.fallbackApplied) return;
-      img.dataset.fallbackApplied = '1';
-      img.src = placeholderImage(img.dataset.word || 'word');
-      img.classList.add('image-failed');
+      if (e.target.tagName === 'IMG' && e.target.src !== NO_IMAGE) e.target.src = NO_IMAGE;
     },
     true
   );
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const { isIntersecting, target } of entries) {
+        if (!isIntersecting) continue;
+        io.unobserve(target);
+        findImage(target.dataset.q).then((src) => (target.src = src));
+      }
+    },
+    { rootMargin: '150px' }
+  );
+  $$('img[data-q]', root).forEach((img) => io.observe(img));
 }
 
 /* =====================================================================
@@ -3456,7 +3470,7 @@ async function viewImages(id) {
             const ipa = ipaOf(t);
             return `<article class="visual-card" data-id="${t.id}">
               <div class="visual-media">
-                <img class="visual-img" src="${esc(termImage(t))}" data-word="${esc(t.term)}" alt="Hình minh họa cho từ ${esc(t.term)}" loading="lazy" referrerpolicy="no-referrer" />
+                ${studyImg(t, 'visual-img')}
               </div>
               <div class="visual-body">
                 <div class="visual-head">
@@ -3482,7 +3496,7 @@ async function viewImages(id) {
     </div>`;
     bindToolbar();
     const grid = $('#visualGrid');
-    bindImageFallback(grid);
+    loadStudyImages(grid);
     grid.onclick = async (e) => {
       const card = e.target.closest('.visual-card');
       if (!card) return;
@@ -3570,7 +3584,7 @@ async function viewImages(id) {
           </div>
         </div>
         <div class="visual-quiz-media">
-          <img class="visual-quiz-img" src="${esc(termImage(t))}" data-word="${esc(t.term)}" alt="Hình minh họa" referrerpolicy="no-referrer" />
+          ${studyImg(t, 'visual-quiz-img')}
         </div>
         ${quizHint || done ? `<div class="visual-quiz-hint"><b>Nghĩa:</b> ${esc(t.definition)}${done && ipaOf(t) ? ` · ${ipaLink(ipaOf(t), t.term)}` : ''}</div>` : ''}
         <div class="choices" style="margin-top:14px">
@@ -3597,7 +3611,7 @@ async function viewImages(id) {
       </div>
     </div>`;
     bindToolbar();
-    bindImageFallback($('#visualQuizCard'));
+    loadStudyImages($('#visualQuizCard'));
     const pick = (i) => {
       if (quizPicked !== null) return;
       quizPicked = i;

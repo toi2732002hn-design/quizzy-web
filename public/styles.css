@@ -611,7 +611,6 @@ body.drag-file::after {
 .visual-card { background: var(--surface); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--border); display: flex; flex-direction: column; }
 .visual-media { position: relative; aspect-ratio: 16 / 10; background: var(--surface-2); overflow: hidden; }
 .visual-img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.visual-img.image-failed, .visual-quiz-img.image-failed { object-fit: contain; }
 .visual-body { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
 .visual-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .visual-term { font-size: 18px; font-weight: 700; word-break: break-word; }
