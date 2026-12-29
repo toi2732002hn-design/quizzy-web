@@ -70,8 +70,8 @@ function scheduleBackup() {
   clearTimeout(backupTimer);
   backupTimer = setTimeout(async () => {
     try {
-      const data = await api('/sync/export');
-      data.sets = data.sets.filter((x) => x.ownerId === me.id);
+      const [data, owner] = await Promise.all([api('/sync/export'), api('/auth/me')]); // hỏi lại chủ phiên: tab khác có thể vừa đổi phiên
+      data.sets = data.sets.filter((x) => x.ownerId === owner.id);
       await (await caches.open('quizzy-backup')).put('/backup.json', new Response(JSON.stringify(data)));
     } catch (err) {
       console.warn('Chưa lưu được bản sao', err);
@@ -89,6 +89,10 @@ async function restoreBackup() {
     if (r.added) toast(`Đã khôi phục ${r.added} học phần từ bản sao trên thiết bị này`);
   } catch (err) {
     console.error('Không khôi phục được bản sao', err);
+    if (err instanceof SyntaxError || err.status === 400) {
+      LS.del('restorePending'); // bản sao hỏng, thử lại cũng vô ích: bỏ qua để còn lưu được bản mới
+      return toast('Bản sao trên thiết bị này bị hỏng, không khôi phục được', true);
+    }
     toast('Chưa khôi phục được học phần, hãy tải lại trang', true);
   }
 }
@@ -206,7 +210,11 @@ async function importFiles(files) {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream', ...authHeaders() },
       body: file,
-    });
+    }).catch(() => null);
+    if (!res) {
+      toast(`${file.name}: CHƯA nhập được vì mất kết nối. Hãy thử lại khi có mạng.`, true);
+      continue;
+    }
     const j = await res.json().catch(() => ({}));
     if (!res.ok) {
       toast(`${file.name}: ${j.error || 'không nhập được'}`, true);
@@ -3420,10 +3428,11 @@ async function viewImages(id) {
   let quizField = 'term'; // từ khó: 'definition'
   const makeQuiz = (t) => {
     const pic = pictureOf(t);
-    quizField = pic.hard ? 'definition' : 'term';
+    const hard = pic.hard && Boolean(t.definition.trim()); // chưa có nghĩa thì đành chọn từ tiếng Anh
+    quizField = hard ? 'definition' : 'term';
     // từ dùng chung một ảnh (car / automobile) hoặc cùng nghĩa thì không làm phương án nhiễu
-    const pool = (set.allTerms || set.terms).filter((x) => x.id !== t.id && norm(x.definition) !== norm(t.definition) && norm(x.term) !== norm(t.term) && (!pic.src || pictureOf(x).src !== pic.src));
-    quizChoices = makeChoices(t, pool, pic.hard ? 'def' : 'term', 4);
+    const pool = (set.allTerms || set.terms).filter((x) => x.id !== t.id && (hard ? x.definition.trim() : true) && (!t.definition.trim() || norm(x.definition) !== norm(t.definition)) && norm(x.term) !== norm(t.term) && (!pic.src || pictureOf(x).src !== pic.src));
+    quizChoices = makeChoices(t, pool, hard ? 'def' : 'term', 4);
   };
   const saveOpts = () => LS.set(sKey, opts);
   const buildDeck = (subset = null) => {
@@ -4395,9 +4404,8 @@ document.addEventListener('visibilitychange', () => document.visibilityState ===
 /* =====================================================================
    Khởi động
    ===================================================================== */
-async function init() {
-  // Báo cho server (bản cài trên máy) biết cửa sổ vẫn đang mở, kể cả khi đang ở màn hình đăng nhập
-  setInterval(() => fetch('/api/info').catch(() => {}), 30000);
+/** Mở phiên đang có, hoặc tạo phiên mới rồi khôi phục bản sao */
+async function openSession() {
   if (LS.get('token', null)) {
     // Chỉ bỏ phiên cũ khi máy chủ nói phiên không còn (401). Rớt mạng hoặc máy chủ đang khởi động thì chờ.
     for (let i = 0; !me; i++) {
@@ -4405,10 +4413,7 @@ async function init() {
         me = await api('/auth/me');
       } catch (err) {
         if (err.status === 401) break;
-        if (i === 20) {
-          app.innerHTML = '<div class="page"><div class="empty"><h2>Chưa kết nối được máy chủ</h2><p class="muted">Dữ liệu của bạn vẫn còn. Hãy thử tải lại trang.</p></div></div>';
-          return;
-        }
+        if (i === 20) return;
         await sleep(3000);
       }
     }
@@ -4423,6 +4428,17 @@ async function init() {
     } catch (err) {
       console.error('Không thể mở chế độ học khách', err);
     }
+  }
+}
+async function init() {
+  // Báo cho server (bản cài trên máy) biết cửa sổ vẫn đang mở, kể cả khi đang ở màn hình đăng nhập
+  setInterval(() => fetch('/api/info').catch(() => {}), 30000);
+  // Nhiều tab mở cùng lúc: từng tab một, tab sau dùng lại phiên tab trước vừa tạo
+  if (navigator.locks) await navigator.locks.request('quizzy-session', openSession);
+  else await openSession();
+  if (!me && LS.get('token', null)) {
+    app.innerHTML = '<div class="page"><div class="empty"><h2>Chưa kết nối được máy chủ</h2><p class="muted">Dữ liệu của bạn vẫn còn. Hãy thử tải lại trang.</p></div></div>';
+    return;
   }
   if (me) scheduleBackup();
   renderUserChip();

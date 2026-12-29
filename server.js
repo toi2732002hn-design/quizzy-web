@@ -24,7 +24,12 @@ function loadDb() {
   let db;
   try {
     db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  } catch {
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      // File có nhưng hỏng: giữ lại một bản trước khi dùng dữ liệu mẫu, vì lần lưu sau sẽ ghi đè
+      console.error('Không đọc được db.json:', e.message);
+      try { fs.copyFileSync(DB_FILE, DB_FILE + '.loi-' + Date.now()); } catch {}
+    }
     try {
       db = JSON.parse(fs.readFileSync(SEED_FILE, 'utf8'));
     } catch {
@@ -50,12 +55,27 @@ const db = loadDb();
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+  saveTimer = setTimeout(flush, 150);
+}
+function flush() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try {
     const tmp = DB_FILE + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(db, null, 1));
     fs.renameSync(tmp, DB_FILE);
-  }, 150);
+  } catch (err) {
+    // Windows: file đang bị chương trình khác giữ (diệt virus, sao lưu…) thì thử lại, không bỏ lần lưu này
+    console.error('[lưu dữ liệu]', err.message);
+    saveTimer = setTimeout(flush, 500);
+  }
 }
+// Tắt máy chủ giữa lúc chờ lưu thì ghi nốt
+for (const sig of ['SIGTERM', 'SIGINT'])
+  process.on(sig, () => {
+    if (saveTimer) flush();
+    process.exit(0);
+  });
 
 const now = () => new Date().toISOString();
 const uid = () => crypto.randomUUID();
@@ -162,6 +182,8 @@ function notify(userIds, event) {
    Ứng dụng
    ===================================================================== */
 const app = express();
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
+process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
 // Khi chạy sau proxy của dịch vụ hosting (Render, Railway, Fly…) để lấy đúng IP người dùng
 app.set('trust proxy', 1);
 // Bản cài trên máy cá nhân (QUIZZY_AUTOQUIT=1): tự tắt khi không còn cửa sổ nào mở trong 90 giây

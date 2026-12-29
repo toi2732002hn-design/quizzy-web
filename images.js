@@ -125,6 +125,17 @@ async function patiently(fn) {
   }
   return fn();
 }
+/** Openverse chỉ cho 10 lượt/ngày: hết lượt thì nghỉ 1 giờ */
+let openverseOffUntil = 0;
+async function openverseThumb(q) {
+  if (Date.now() < openverseOffUntil) return null;
+  try {
+    return (await openverse(q))[0]?.thumb;
+  } catch (err) {
+    if (/429/.test(err.message)) openverseOffUntil = Date.now() + 3600 * 1000;
+    throw err;
+  }
+}
 /** Ảnh đầu bài Wikipedia, tối đa 50 từ mỗi lượt gọi */
 async function wikiThumbs(words) {
   const title = (q) => q.replace(/[|#<>[\]{}_]/g, ' ').trim();
@@ -146,14 +157,14 @@ async function work() {
   working = true;
   await sleep(200); // gom các từ được hỏi gần như cùng lúc
   while (waiting.size) {
-    const words = [...waiting.keys()].slice(0, 50);
+    const words = [...waiting.keys()].slice(-20).reverse(); // từ hỏi sau cùng là từ đang xem: làm trước
     const thumbs = await patiently(() => wikiThumbs(words)).catch((err) => (console.warn('[ảnh]', err.message), new Map()));
     const queue = [...words];
     const one = async () => {
       for (let q; (q = queue.shift()); ) {
         let url = null;
         try {
-          const src = thumbs.get(q) || (await openverse(q))[0]?.thumb;
+          const src = thumbs.get(q) || (await openverseThumb(q));
           if (src) {
             const { buffer, ext } = await patiently(() => download(src));
             const name = `tu-tim-${crypto.createHash('md5').update(q).digest('hex').slice(0, 16)}.${ext}`;

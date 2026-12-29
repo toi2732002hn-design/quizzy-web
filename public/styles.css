@@ -628,3 +628,19 @@ body.drag-file::after {
   .visual-body { padding: 10px; }
   .visual-term { font-size: 15px; }
 }
+
+/* ---------- Thanh trên cùng ở màn hình hẹp: xuống hàng thay vì tràn ngang, menu luôn hiện ---------- */
+@media (max-width: 1420px) {
+  .topbar { flex-wrap: wrap; height: auto; padding-top: 10px; padding-bottom: 6px; row-gap: 6px; }
+  .topbar .nav-links { display: flex; order: 9; flex: 1 0 100%; min-width: 0; overflow-x: auto; }
+  .topbar .spacer { display: none; }
+  .topbar .search-wrap { flex: 1 1 160px; max-width: none; }
+}
+@media (max-width: 760px) {
+  .topbar { position: static; }
+  .topbar .logo { margin-right: auto; }
+  .topbar .search-wrap { order: 8; flex: 1 0 100%; }
+  .row.wrap > .row { flex-wrap: wrap; }
+  .term-row-body > .field { min-width: 0; }
+}
+.write-row > :first-child, .write-row input { min-width: 0; }
